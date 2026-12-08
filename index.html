@@ -99,8 +99,9 @@
   #map.moving { box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45); }
   #map canvas { display: block; border-radius: 4px; }
   /* ミニマップを動かすためのつまみ */
+  #mapHead { display: flex; gap: 4px; margin: -2px 0 4px; }
   #mapGrip {
-    height: 16px; margin: -2px 0 4px;
+    flex: 1; min-width: 48px; height: 20px;
     display: grid; place-items: center;
     border-radius: 6px;
     cursor: move; touch-action: none;
@@ -111,6 +112,14 @@
   }
   #mapGrip:hover { background: #E2E6EA; }
   #mapGrip:hover::before, #map.moving #mapGrip::before { background: var(--ink); }
+  #mapToggle {
+    width: 20px; height: 20px; padding: 0;
+    border-radius: 6px; font-size: 15px; line-height: 1;
+  }
+  /* 折りたたんだときは、つまみとボタンだけを残す */
+  #map.collapsed { padding-bottom: 2px; }
+  #map.collapsed #mapHead { margin-bottom: 0; }
+  #map.collapsed canvas, #map.collapsed #view { display: none; }
   #view {
     position: absolute;
     border: 2px solid var(--mark);
@@ -165,7 +174,7 @@
 <div id="loading">読み込み中…</div>
 <div id="dropzone">ここで離すと開きます</div>
 
-<div id="map" hidden><div id="mapGrip" title="ドラッグでミニマップを移動（ダブルクリックで右上に戻す）"></div><canvas id="mapCanvas"></canvas><div id="view"></div></div>
+<div id="map" hidden><div id="mapHead"><div id="mapGrip" title="ドラッグでミニマップを移動（ダブルクリックで右上に戻す）"></div><button id="mapToggle" data-act="map" title="ミニマップを隠す（M）" aria-label="ミニマップを隠す" aria-expanded="true">−</button></div><canvas id="mapCanvas"></canvas><div id="view"></div></div>
 
 <div id="help" hidden>
   <dl>
@@ -175,6 +184,7 @@
     <dt>ダブルクリック</dt><dd>その場所を2倍に</dd>
     <dt>ミニマップ</dt><dd>クリック・ドラッグで移動</dd>
     <dt>ミニマップの上のつまみ</dt><dd>ドラッグでミニマップの置き場所を変える（ダブルクリックで右上に戻す）</dd>
+    <dt>M</dt><dd>ミニマップを隠す ／ 表示する</dd>
     <dt>＋ ／ −</dt><dd>拡大 ／ 縮小</dd>
     <dt>0</dt><dd>全体を表示</dd>
     <dt>W</dt><dd>横幅に合わせる</dd>
@@ -246,7 +256,7 @@
 
   function fitAll() { s = fitScale(); tx = ty = 0; render(); }
   // 右のミニマップに重ならない幅（ミニマップを右端以外へ動かしたときは画面いっぱいを使う）
-  const mapAtRight = () => !map.hidden && map.getBoundingClientRect().right > vw() - 40;
+  const mapAtRight = () => !map.hidden && !map.classList.contains('collapsed') && map.getBoundingClientRect().right > vw() - 40;
   const freeW = () => vw() - 40 - (mapAtRight() ? map.offsetWidth + 16 : 0);
   function fitWidth() {
     const keepCenterY = (vh() / 2 - ty) / s;
@@ -283,7 +293,19 @@
     const y = Math.max(8, Math.min(vh() - map.offsetHeight - 8, mapPos.y));
     Object.assign(map.style, { left: x + 'px', top: y + 'px', right: 'auto' });
   }
-  const grip = $('mapGrip');
+  const grip = $('mapGrip'), mapToggle = $('mapToggle');
+  // 折りたたみ。状態は次に開いたときも使う
+  function setMapCollapsed(on) {
+    map.classList.toggle('collapsed', on);
+    mapToggle.textContent = on ? '＋' : '−';
+    const label = on ? 'ミニマップを表示' : 'ミニマップを隠す';
+    mapToggle.title = label + '（M）';
+    mapToggle.setAttribute('aria-label', label);
+    mapToggle.setAttribute('aria-expanded', String(!on));
+    localStorage.setItem('viewer.mapCollapsed', on ? '1' : '0');
+    if (!map.hidden) placeMap();
+  }
+  setMapCollapsed(localStorage.getItem('viewer.mapCollapsed') === '1');
   let mapMove = null;
   grip.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
@@ -332,7 +354,7 @@
     render();
   }
   let mapDrag = false;
-  map.addEventListener('pointerdown', (e) => { if (e.target === grip) return; mapDrag = true; map.setPointerCapture(e.pointerId); centerOnMap(e); });
+  map.addEventListener('pointerdown', (e) => { if (e.target.closest('#mapHead')) return; mapDrag = true; map.setPointerCapture(e.pointerId); centerOnMap(e); });
   map.addEventListener('pointermove', (e) => { if (mapDrag) centerOnMap(e); });
   map.addEventListener('pointerup', () => { mapDrag = false; });
   map.addEventListener('wheel', (e) => { e.preventDefault(); ty -= e.deltaY; render(); }, { passive: false });
@@ -430,6 +452,7 @@
     fit: fitAll,
     width: fitWidth,
     open: () => $('file').click(),
+    map: () => setMapCollapsed(!map.classList.contains('collapsed')),
     wheel: () => {
       wheelZoom = !wheelZoom;
       localStorage.setItem('viewer.wheel', wheelZoom ? 'zoom' : 'scroll');
@@ -457,6 +480,7 @@
     else if (k === '0') fitAll();
     else if (k === '1') actions.actual();
     else if (k === 'w' || k === 'W') fitWidth();
+    else if (k === 'm' || k === 'M') actions.map();
     else if (k === 'ArrowUp') { ty += step; render(); }
     else if (k === 'ArrowDown') { ty -= step; render(); }
     else if (k === 'ArrowLeft') { tx += step; render(); }
