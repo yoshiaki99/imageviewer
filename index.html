@@ -96,7 +96,21 @@
     cursor: pointer;
   }
   #map[hidden] { display: none; }
+  #map.moving { box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45); }
   #map canvas { display: block; border-radius: 4px; }
+  /* ミニマップを動かすためのつまみ */
+  #mapGrip {
+    height: 16px; margin: -2px 0 4px;
+    display: grid; place-items: center;
+    border-radius: 6px;
+    cursor: move; touch-action: none;
+  }
+  #mapGrip::before {
+    content: ""; width: 36px; height: 4px; border-radius: 2px;
+    background: #B4BCC4;
+  }
+  #mapGrip:hover { background: #E2E6EA; }
+  #mapGrip:hover::before, #map.moving #mapGrip::before { background: var(--ink); }
   #view {
     position: absolute;
     border: 2px solid var(--mark);
@@ -151,7 +165,7 @@
 <div id="loading">読み込み中…</div>
 <div id="dropzone">ここで離すと開きます</div>
 
-<div id="map" hidden><canvas id="mapCanvas"></canvas><div id="view"></div></div>
+<div id="map" hidden><div id="mapGrip" title="ドラッグでミニマップを移動（ダブルクリックで右上に戻す）"></div><canvas id="mapCanvas"></canvas><div id="view"></div></div>
 
 <div id="help" hidden>
   <dl>
@@ -159,7 +173,8 @@
     <dt>ホイール</dt><dd id="helpWheel">拡大・縮小（マウスの位置を中心に）</dd>
     <dt>Shift＋ホイール</dt><dd id="helpShift">上下に移動</dd>
     <dt>ダブルクリック</dt><dd>その場所を2倍に</dd>
-    <dt>右のミニマップ</dt><dd>クリック・ドラッグで移動</dd>
+    <dt>ミニマップ</dt><dd>クリック・ドラッグで移動</dd>
+    <dt>ミニマップの上のつまみ</dt><dd>ドラッグでミニマップの置き場所を変える（ダブルクリックで右上に戻す）</dd>
     <dt>＋ ／ −</dt><dd>拡大 ／ 縮小</dd>
     <dt>0</dt><dd>全体を表示</dd>
     <dt>W</dt><dd>横幅に合わせる</dd>
@@ -230,8 +245,9 @@
   }
 
   function fitAll() { s = fitScale(); tx = ty = 0; render(); }
-  // 右のミニマップに重ならない幅
-  const freeW = () => vw() - 40 - (map.hidden ? 0 : map.offsetWidth + 16);
+  // 右のミニマップに重ならない幅（ミニマップを右端以外へ動かしたときは画面いっぱいを使う）
+  const mapAtRight = () => !map.hidden && map.getBoundingClientRect().right > vw() - 40;
+  const freeW = () => vw() - 40 - (mapAtRight() ? map.offsetWidth + 16 : 0);
   function fitWidth() {
     const keepCenterY = (vh() / 2 - ty) / s;
     s = Math.min(MAX_SCALE, freeW() / W);
@@ -254,14 +270,56 @@
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, mapCanvas.width, mapCanvas.height);
     map.hidden = false;
+    placeMap();
     drawView();
   }
+
+  // ミニマップの置き場所。動かした位置は次に開いたときも使う
+  let mapPos = null;
+  try { mapPos = JSON.parse(localStorage.getItem('viewer.mapPos')); } catch (_) {}
+  function placeMap() {
+    if (!mapPos) { map.style.left = map.style.top = ''; map.style.right = ''; return; }
+    const x = Math.max(8, Math.min(vw() - map.offsetWidth - 8, mapPos.x));
+    const y = Math.max(8, Math.min(vh() - map.offsetHeight - 8, mapPos.y));
+    Object.assign(map.style, { left: x + 'px', top: y + 'px', right: 'auto' });
+  }
+  const grip = $('mapGrip');
+  let mapMove = null;
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const r = map.getBoundingClientRect();
+    mapMove = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    grip.setPointerCapture(e.pointerId);
+    map.classList.add('moving');
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!mapMove) return;
+    mapPos = { x: e.clientX - mapMove.dx, y: e.clientY - mapMove.dy };
+    placeMap();
+  });
+  const endMapMove = () => {
+    if (!mapMove) return;
+    mapMove = null;
+    map.classList.remove('moving');
+    localStorage.setItem('viewer.mapPos', JSON.stringify(mapPos));
+    if (W) render();
+  };
+  grip.addEventListener('pointerup', endMapMove);
+  grip.addEventListener('pointercancel', endMapMove);
+  grip.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    mapPos = null;
+    localStorage.removeItem('viewer.mapPos');
+    placeMap();
+    if (W) render();
+  });
   function drawView() {
     if (map.hidden) return;
     const x0 = Math.max(0, -tx / s), y0 = Math.max(0, -ty / s);
     const x1 = Math.min(W, (vw() - tx) / s), y1 = Math.min(H, (vh() - ty) / s);
     Object.assign(view.style, {
-      left: 6 + x0 * mapScale + 'px', top: 6 + y0 * mapScale + 'px',
+      left: mapCanvas.offsetLeft + x0 * mapScale + 'px', top: mapCanvas.offsetTop + y0 * mapScale + 'px',
       width: Math.max(4, (x1 - x0) * mapScale) + 'px',
       height: Math.max(4, (y1 - y0) * mapScale) + 'px',
     });
@@ -274,7 +332,7 @@
     render();
   }
   let mapDrag = false;
-  map.addEventListener('pointerdown', (e) => { mapDrag = true; map.setPointerCapture(e.pointerId); centerOnMap(e); });
+  map.addEventListener('pointerdown', (e) => { if (e.target === grip) return; mapDrag = true; map.setPointerCapture(e.pointerId); centerOnMap(e); });
   map.addEventListener('pointermove', (e) => { if (mapDrag) centerOnMap(e); });
   map.addEventListener('pointerup', () => { mapDrag = false; });
   map.addEventListener('wheel', (e) => { e.preventDefault(); ty -= e.deltaY; render(); }, { passive: false });
