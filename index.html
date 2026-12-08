@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画像ビューアー</title>
+<style>
+  :root {
+    --canvas: #3C434B;
+    --dot: rgba(255, 255, 255, 0.07);
+    --panel: #F2F4F6;
+    --ink: #1E2328;
+    --muted: #6B747D;
+    --line: #D5DAE0;
+    --mark: #FFC83D;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", system-ui, sans-serif;
+    color: var(--ink);
+    background-color: var(--canvas);
+    background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+    background-size: 24px 24px;
+    user-select: none;
+  }
+
+  #stage { position: fixed; inset: 0; cursor: grab; touch-action: none; }
+  #stage.dragging { cursor: grabbing; }
+  #img {
+    position: absolute; left: 0; top: 0;
+    transform-origin: 0 0;
+    max-width: none;
+    box-shadow: 0 8px 40px rgba(0, 0, 0, 0.35);
+    background: #fff;
+    -webkit-user-drag: none;
+    pointer-events: none;
+  }
+  #img.pixel { image-rendering: pixelated; }
+
+  /* 何も表示していないとき */
+  #empty {
+    position: fixed; inset: 0;
+    display: none; place-items: center;
+    color: #E3E7EB; text-align: center; line-height: 1.8;
+  }
+  #empty.show { display: grid; }
+  #empty p { margin: 0 0 16px; font-size: 15px; }
+
+  #dropzone {
+    position: fixed; inset: 16px;
+    border: 3px dashed var(--mark); border-radius: 24px;
+    background: rgba(255, 200, 61, 0.08);
+    display: none; place-items: center;
+    color: var(--mark); font-size: 20px; font-weight: 600;
+    pointer-events: none;
+  }
+  #dropzone.show { display: grid; }
+
+  /* 下の操作パネル */
+  #bar {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px;
+    background: var(--panel);
+    border-radius: 999px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
+    white-space: nowrap;
+  }
+  #bar .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+  button {
+    font: inherit; font-size: 13px; color: var(--ink);
+    height: 34px; padding: 0 14px;
+    border: 0; border-radius: 999px;
+    background: transparent; cursor: pointer;
+  }
+  button:hover { background: #E2E6EA; }
+  button:focus-visible { outline: 2px solid #2F6FD0; outline-offset: 2px; }
+  button.icon { width: 34px; padding: 0; font-size: 18px; line-height: 1; }
+  button.primary { background: var(--ink); color: #fff; }
+  button.primary:hover { background: #3A424A; }
+  button[aria-pressed="true"] { background: #DDE2E7; }
+  #zoom {
+    min-width: 64px; text-align: center;
+    font-variant-numeric: tabular-nums; font-weight: 600;
+  }
+
+  /* 右のミニマップ */
+  #map {
+    position: fixed; right: 16px; top: 16px;
+    padding: 6px;
+    background: var(--panel);
+    border-radius: 12px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
+    cursor: pointer;
+  }
+  #map[hidden] { display: none; }
+  #map canvas { display: block; border-radius: 4px; }
+  #view {
+    position: absolute;
+    border: 2px solid var(--mark);
+    background: rgba(255, 200, 61, 0.18);
+    border-radius: 2px;
+    pointer-events: none;
+  }
+
+  /* 操作方法 */
+  #help {
+    position: fixed; left: 16px; top: 16px;
+    max-width: 300px;
+    padding: 14px 18px;
+    background: var(--panel);
+    border-radius: 12px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
+    font-size: 13px; line-height: 1.7;
+  }
+  #help[hidden] { display: none; }
+  #help dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; }
+  #help dt { font-weight: 600; }
+  #help dd { margin: 0; color: var(--muted); }
+  #name {
+    position: fixed; left: 16px; bottom: 26px;
+    color: #C9CFD5; font-size: 12px;
+    max-width: 28vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #loading {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    color: #E3E7EB; font-size: 15px; display: none;
+  }
+  #loading.show { display: block; }
+
+  @media (max-width: 1100px) {
+    #name { display: none; }
+  }
+  @media (max-width: 760px) {
+    #bar .wide { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage"><img id="img" alt=""></div>
+
+<div id="empty">
+  <div>
+    <p>画像をここにドラッグするか、ファイルを選んでください</p>
+    <button class="primary" data-act="open">画像を開く</button>
+  </div>
+</div>
+<div id="loading">読み込み中…</div>
+<div id="dropzone">ここで離すと開きます</div>
+
+<div id="map" hidden><canvas id="mapCanvas"></canvas><div id="view"></div></div>
+
+<div id="help" hidden>
+  <dl>
+    <dt>ドラッグ</dt><dd>移動</dd>
+    <dt>ホイール</dt><dd id="helpWheel">拡大・縮小（マウスの位置を中心に）</dd>
+    <dt>Shift＋ホイール</dt><dd id="helpShift">上下に移動</dd>
+    <dt>ダブルクリック</dt><dd>その場所を2倍に</dd>
+    <dt>右のミニマップ</dt><dd>クリック・ドラッグで移動</dd>
+    <dt>＋ ／ −</dt><dd>拡大 ／ 縮小</dd>
+    <dt>0</dt><dd>全体を表示</dd>
+    <dt>W</dt><dd>横幅に合わせる</dd>
+    <dt>1</dt><dd>実寸（100%）</dd>
+    <dt>矢印キー</dt><dd>移動</dd>
+    <dt>Home ／ End</dt><dd>上端 ／ 下端へ</dd>
+  </dl>
+</div>
+
+<div id="name"></div>
+
+<div id="bar">
+  <button class="icon" data-act="out" title="縮小（−）" aria-label="縮小">−</button>
+  <button id="zoom" data-act="actual" title="クリックで実寸（1）">—</button>
+  <button class="icon" data-act="in" title="拡大（＋）" aria-label="拡大">＋</button>
+  <span class="sep"></span>
+  <button data-act="fit" title="全体を表示（0）">全体</button>
+  <button data-act="width" title="横幅に合わせる（W）">横幅</button>
+  <span class="sep wide"></span>
+  <button class="wide" id="wheelBtn" data-act="wheel" title="ホイールの動きを切り替え">ホイール：拡大</button>
+  <button class="wide" id="helpBtn" data-act="help" aria-pressed="false">操作方法</button>
+  <button class="primary" data-act="open">開く</button>
+  <input id="file" type="file" accept="image/*" hidden>
+</div>
+
+<script>
+(() => {
+
+  const $ = (id) => document.getElementById(id);
+  const stage = $('stage'), img = $('img'), zoomBtn = $('zoom');
+  const map = $('map'), mapCanvas = $('mapCanvas'), view = $('view');
+  const MIN_PAD = 0.02, MAX_SCALE = 8;
+
+  let W = 0, H = 0;           // 画像の実寸
+  let s = 1, tx = 0, ty = 0;  // 表示倍率と位置
+  let objectUrl = null;
+  let wheelZoom = localStorage.getItem('viewer.wheel') !== 'scroll';
+
+  const vw = () => stage.clientWidth;
+  const vh = () => stage.clientHeight;
+  const fitScale = () => Math.min(vw() / W, vh() / H) * 0.96;
+  const minScale = () => Math.min(fitScale(), MIN_PAD);
+
+  // 画像が画面からはみ出しすぎないように位置を整える
+  function clamp() {
+    const w = W * s, h = H * s, m = 80;
+    const avail = freeW() + 40; // ミニマップの左側の幅
+    if (w <= avail) tx = (avail - w) / 2;
+    else tx = w <= vw() ? (vw() - w) / 2 : Math.min(m, Math.max(vw() - w - m, tx));
+    ty = h <= vh() ? (vh() - h) / 2 : Math.min(m, Math.max(vh() - h - m, ty));
+  }
+
+  function render() {
+    clamp();
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    img.classList.toggle('pixel', s >= 3);
+    zoomBtn.textContent = (s * 100 >= 10 ? Math.round(s * 100) : (s * 100).toFixed(1)) + '%';
+    drawView();
+  }
+
+  function zoomAt(newScale, cx, cy) {
+    newScale = Math.max(minScale(), Math.min(MAX_SCALE, newScale));
+    const ix = (cx - tx) / s, iy = (cy - ty) / s;
+    s = newScale;
+    tx = cx - ix * s;
+    ty = cy - iy * s;
+    render();
+  }
+
+  function fitAll() { s = fitScale(); tx = ty = 0; render(); }
+  // 右のミニマップに重ならない幅
+  const freeW = () => vw() - 40 - (map.hidden ? 0 : map.offsetWidth + 16);
+  function fitWidth() {
+    const keepCenterY = (vh() / 2 - ty) / s;
+    s = Math.min(MAX_SCALE, freeW() / W);
+    tx = 20;
+    ty = H ? vh() / 2 - keepCenterY * s : 0;
+    render();
+  }
+  function fitWidthTop() { s = Math.min(MAX_SCALE, freeW() / W); tx = 20; ty = 20; render(); }
+
+  // ---- ミニマップ ----
+  let mapScale = 1;
+  function buildMap() {
+    const maxH = Math.max(160, vh() - 120), maxW = 150;
+    mapScale = Math.min(maxW / W, maxH / H);
+    const cw = Math.max(1, Math.round(W * mapScale)), ch = Math.max(1, Math.round(H * mapScale));
+    const dpr = window.devicePixelRatio || 1;
+    mapCanvas.width = cw * dpr; mapCanvas.height = ch * dpr;
+    mapCanvas.style.width = cw + 'px'; mapCanvas.style.height = ch + 'px';
+    const ctx = mapCanvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, mapCanvas.width, mapCanvas.height);
+    map.hidden = false;
+    drawView();
+  }
+  function drawView() {
+    if (map.hidden) return;
+    const x0 = Math.max(0, -tx / s), y0 = Math.max(0, -ty / s);
+    const x1 = Math.min(W, (vw() - tx) / s), y1 = Math.min(H, (vh() - ty) / s);
+    Object.assign(view.style, {
+      left: 6 + x0 * mapScale + 'px', top: 6 + y0 * mapScale + 'px',
+      width: Math.max(4, (x1 - x0) * mapScale) + 'px',
+      height: Math.max(4, (y1 - y0) * mapScale) + 'px',
+    });
+  }
+  function centerOnMap(e) {
+    const r = mapCanvas.getBoundingClientRect();
+    const ix = (e.clientX - r.left) / mapScale, iy = (e.clientY - r.top) / mapScale;
+    tx = vw() / 2 - ix * s;
+    ty = vh() / 2 - iy * s;
+    render();
+  }
+  let mapDrag = false;
+  map.addEventListener('pointerdown', (e) => { mapDrag = true; map.setPointerCapture(e.pointerId); centerOnMap(e); });
+  map.addEventListener('pointermove', (e) => { if (mapDrag) centerOnMap(e); });
+  map.addEventListener('pointerup', () => { mapDrag = false; });
+  map.addEventListener('wheel', (e) => { e.preventDefault(); ty -= e.deltaY; render(); }, { passive: false });
+
+  // ---- 画像の読み込み ----
+  function load(src, name) {
+    $('loading').classList.add('show');
+    $('empty').classList.remove('show');
+    const probe = new Image();
+    probe.onload = () => {
+      W = probe.naturalWidth; H = probe.naturalHeight;
+      img.src = src;
+      img.width = W; img.height = H;
+      $('name').textContent = `${name}（${W.toLocaleString()} × ${H.toLocaleString()} px）`;
+      document.title = name + ' - 画像ビューアー';
+      const done = () => {
+        $('loading').classList.remove('show');
+        buildMap();
+        fitWidthTop();
+      };
+      img.decode ? img.decode().then(done, done) : done();
+    };
+    probe.onerror = () => {
+      $('loading').classList.remove('show');
+      if (!W) { $('empty').classList.add('show'); }
+    };
+    probe.src = src;
+  }
+  function loadFile(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(file);
+    load(objectUrl, file.name);
+  }
+
+  const params = new URLSearchParams(location.search);
+  // ?src= で画像を指定したときだけ、その画像を開く。指定がなければ空の画面から始める
+  const startSrc = params.get('src');
+  if (startSrc) load(startSrc, decodeURIComponent(startSrc.split('/').pop()));
+  else $('empty').classList.add('show');
+
+  // ---- マウス操作 ----
+  let drag = null;
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !W) return;
+    drag = { x: e.clientX, y: e.clientY, tx, ty };
+    stage.setPointerCapture(e.pointerId);
+    stage.classList.add('dragging');
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    tx = drag.tx + (e.clientX - drag.x);
+    ty = drag.ty + (e.clientY - drag.y);
+    render();
+  });
+  const endDrag = () => { drag = null; stage.classList.remove('dragging'); };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+
+  stage.addEventListener('wheel', (e) => {
+    if (!W) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+    const dx = e.deltaMode === 1 ? e.deltaX * 32 : e.deltaX;
+    const zoom = wheelZoom ? !e.shiftKey : (e.ctrlKey || e.metaKey || e.altKey);
+    if (zoom) {
+      zoomAt(s * Math.exp(-dy * 0.0015), e.clientX, e.clientY);
+    } else {
+      // Macでは Shift＋ホイールが横方向（deltaX）として届くため、両方をまとめて扱う
+      const d = dy || dx;
+      if (!wheelZoom && e.shiftKey) tx -= d; else ty -= d;
+      render();
+    }
+  }, { passive: false });
+
+  stage.addEventListener('dblclick', (e) => {
+    if (!W) return;
+    zoomAt(s * (e.altKey ? 0.5 : 2), e.clientX, e.clientY);
+  });
+
+  // ---- ボタン ----
+  function setWheelMode() {
+    $('wheelBtn').textContent = wheelZoom ? 'ホイール：拡大' : 'ホイール：移動';
+    $('helpWheel').textContent = wheelZoom ? '拡大・縮小（マウスの位置を中心に）' : '上下に移動';
+    $('helpShift').textContent = wheelZoom ? '上下に移動' : '左右に移動（⌘＋ホイールで拡大・縮小）';
+    $('helpShift').previousElementSibling.textContent = 'Shift＋ホイール';
+  }
+  setWheelMode();
+
+  const center = () => [vw() / 2, vh() / 2];
+  const actions = {
+    in: () => zoomAt(s * 1.25, ...center()),
+    out: () => zoomAt(s / 1.25, ...center()),
+    actual: () => zoomAt(1, ...center()),
+    fit: fitAll,
+    width: fitWidth,
+    open: () => $('file').click(),
+    wheel: () => {
+      wheelZoom = !wheelZoom;
+      localStorage.setItem('viewer.wheel', wheelZoom ? 'zoom' : 'scroll');
+      setWheelMode();
+    },
+    help: () => {
+      const h = $('help');
+      h.hidden = !h.hidden;
+      $('helpBtn').setAttribute('aria-pressed', String(!h.hidden));
+    },
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (b && actions[b.dataset.act]) { actions[b.dataset.act](); }
+  });
+  $('file').addEventListener('change', (e) => { loadFile(e.target.files[0]); e.target.value = ''; });
+
+  // ---- キーボード ----
+  document.addEventListener('keydown', (e) => {
+    if (!W || e.metaKey || e.ctrlKey) return;
+    const step = e.shiftKey ? 400 : 120;
+    const k = e.key;
+    if (k === '+' || k === '=' || k === ';') actions.in();
+    else if (k === '-' || k === '_') actions.out();
+    else if (k === '0') fitAll();
+    else if (k === '1') actions.actual();
+    else if (k === 'w' || k === 'W') fitWidth();
+    else if (k === 'ArrowUp') { ty += step; render(); }
+    else if (k === 'ArrowDown') { ty -= step; render(); }
+    else if (k === 'ArrowLeft') { tx += step; render(); }
+    else if (k === 'ArrowRight') { tx -= step; render(); }
+    else if (k === 'PageUp') { ty += vh() * 0.85; render(); }
+    else if (k === 'PageDown' || k === ' ') { ty -= vh() * 0.85; render(); }
+    else if (k === 'Home') { ty = 1e9; render(); }
+    else if (k === 'End') { ty = -1e9; render(); }
+    else return;
+    e.preventDefault();
+  });
+
+  // ---- ドラッグ＆ドロップ・貼り付け ----
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; $('dropzone').classList.add('show'); });
+  window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('dropzone').classList.remove('show'); } });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault(); dragDepth = 0;
+    $('dropzone').classList.remove('show');
+    loadFile(e.dataTransfer.files[0]);
+  });
+  window.addEventListener('paste', (e) => {
+    const item = [...e.clipboardData.items].find((i) => i.type.startsWith('image/'));
+    if (item) loadFile(item.getAsFile());
+  });
+
+  window.addEventListener('resize', () => { if (W) { buildMap(); render(); } });
+})();
+</script>
+</body>
+</html>
